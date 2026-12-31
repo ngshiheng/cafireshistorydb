@@ -16,6 +16,9 @@ on:
 jobs:
     scrape-and-build:
         runs-on: ubuntu-latest
+        permissions:
+            actions: read
+            contents: read
         steps:
             - name: Check out this repo
               uses: actions/checkout@v4
@@ -25,24 +28,32 @@ jobs:
               with:
                   python-version: 3.14
 
-            # Step to get the latest artifact run ID
-            # Fetch the latest artifact run ID using GitHub API and jq
-            # Save the run ID as an environment variable
-            # If your repository is set to private, an OAuth app token or personal access token (classic) with repo scope is required
             - name: Get latest artifact run id
+              id: latest-artifact
+              env:
+                  GH_TOKEN: ${{ github.token }}
               run: |
-                  ARTIFACT_RUN_ID=$(curl -s "https://api.github.com/repos/${{ github.repository }}/actions/artifacts?per_page=1" | jq '.artifacts[0].workflow_run.id')
-                  echo "artifact_run_id=$ARTIFACT_RUN_ID" >> $GITHUB_ENV
+                  artifacts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=ca-fires-history-db&per_page=100")
+                  if ! run_id=$(jq -ers '
+                      [.[].artifacts[] | select(
+                          .expired == false
+                          and .workflow_run.head_branch == "main"
+                          and (.workflow_run.id | type == "number")
+                      )] | max_by(.created_at) | .workflow_run.id
+                  ' <<< "$artifacts"); then
+                      echo "::error::No unexpired ca-fires-history-db artifact with a valid workflow run ID was found on main."
+                      exit 1
+                  fi
+                  echo "Using database artifact from run $run_id"
+                  echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
 
-              # Download the artifact (our SQLite DB!) from the last run
             - name: Download artifact
               uses: actions/download-artifact@v4
               with:
                   name: ca-fires-history-db
                   path: ./data/
-                  run-id: ${{ env.artifact_run_id }} # Run ID of the artifact (SQLite DB) uploaded from the last run
-                  github-token: ${{ secrets.GH_PAT  }} # REQUIRED. See https://github.com/actions/download-artifact?tab=readme-ov-file#download-artifacts-from-other-workflow-runs-or-repositories
-              continue-on-error: false
+                  run-id: ${{ steps.latest-artifact.outputs.run-id }}
+                  github-token: ${{ github.token }}
 
             - name: Display downloaded file
               run: ls -la data/
